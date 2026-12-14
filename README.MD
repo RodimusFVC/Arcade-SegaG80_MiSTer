@@ -89,7 +89,7 @@ control:
 - **uPD7751 sample player** with i8243 expander - Monster Bash voice
 - **Astro Blaster discrete sound board**, ported voice by voice from the
   Gremlin schematics
-- Video Options menu with CRT and HDMI flip
+- Video Options menu with Flip Screen (flips the picture on HDMI and analog video together)
 - Per-game DIP switches exposed through the `.mra`
 
 ---

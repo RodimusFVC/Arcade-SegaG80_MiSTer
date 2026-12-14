@@ -25,9 +25,6 @@ module segag80_bg (
     output       [1:0] bg_pix
 );
 
-    reg [7:0] rom_p0  [0:8191];
-    reg [7:0] rom_p1  [0:8191];
-
     wire [9:0] fetch_h_raw  = {1'b0, h_cnt} + 10'd2;
     wire       fetch_h_wrap = (fetch_h_raw >= 10'd328);
     wire [8:0] fetch_h      = fetch_h_wrap ? (fetch_h_raw[8:0] - 9'd328) : fetch_h_raw[8:0];

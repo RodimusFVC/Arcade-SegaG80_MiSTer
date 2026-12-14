@@ -114,7 +114,7 @@ module tms36xx #(
     //------------------------------------------------------------------------
     reg  [10:0] rom_a;
     reg  [14:0] rom_q;
-    // array + initial block + clocked read: the form Quartus maps to M10K (as jt49_exp's lut); a case ROM stayed in logic
+    // array + initial block + clocked read: the form Quartus maps to M10K; a case ROM stayed in logic
     reg  [14:0] tune_rom [0:2047];
     always @(posedge clk) rom_q <= tune_rom[rom_a];
     initial begin

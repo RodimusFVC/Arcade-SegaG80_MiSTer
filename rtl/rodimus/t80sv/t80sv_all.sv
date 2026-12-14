@@ -540,6 +540,7 @@ always_comb begin
 			case (MCycle)
 			3'd1: begin
 				Set_Addr_To = aBC;
+				SetWZ = 2'b01;             // MEMPTR = rr + 1
 			end
 			3'd2: begin
 				Read_To_Acc = 1'b1;
@@ -552,6 +553,7 @@ always_comb begin
 			case (MCycle)
 			3'd1: begin
 				Set_Addr_To = aDE;
+				SetWZ = 2'b01;             // MEMPTR = rr + 1
 			end
 			3'd2: begin
 				Read_To_Acc = 1'b1;
@@ -581,6 +583,7 @@ always_comb begin
 				end
 				3'd3: begin
 					Set_Addr_To = aZI;
+					SetWZ = 2'b01;             // LD A,(nn): MEMPTR = nn + 1
 					Inc_PC = 1'b1;
 				end
 				3'd4: begin
@@ -1632,6 +1635,7 @@ always_comb begin
 				3'd3: begin
 					Jump = 1'b1;
 					IncDec_16 = 4'b0111;
+					LDW = 1'b1;                // MEMPTR = return address
 				end
 				default: ;
 				endcase
@@ -1736,6 +1740,7 @@ always_comb begin
 					3'd3: begin
 						Jump = 1'b1;
 						IncDec_16 = 4'b0111;
+						LDW = 1'b1;                // MEMPTR = return address
 					end
 					default: ;
 					endcase
@@ -1810,6 +1815,7 @@ always_comb begin
 				3'd2: begin
 					Inc_PC = 1'b1;
 					Set_Addr_To = aIOA;
+					SetWZ = 2'b10;             // OUT (n),A: MEMPTR = A, n + 1 (no carry)
 					Set_BusB_To = 4'b0111;
 				end
 				3'd3: begin
@@ -2332,6 +2338,7 @@ always_comb begin
 			case (MCycle)
 			3'd1: begin
 				Set_Addr_To = aXY;
+				SetWZ = 2'b01;             // RLD / RRD: MEMPTR = HL + 1
 			end
 			3'd2: begin
 				Read_To_Reg = 1'b1;
@@ -2358,6 +2365,7 @@ always_comb begin
 			case (MCycle)
 			3'd1: begin
 				Set_Addr_To = aXY;
+				SetWZ = 2'b01;             // RLD / RRD: MEMPTR = HL + 1
 			end
 			3'd2: begin
 				Read_To_Reg = 1'b1;
@@ -2600,11 +2608,13 @@ endmodule
 
 // ===== t80sv_core.sv =====
 //============================================================================
-//  t80sv_core - Z80 / 8080 / 8085-subset CPU core, cycle-identical to T80 (MiSTer-devel T80 v350 / 351)
+//  t80sv_core - Z80 / 8080 / 8085 CPU core, cycle-identical to T80 (MiSTer-devel T80 v350 / 351)
 //
 //  SystemVerilog translation of T80.vhd + T80_Reg.vhd. T80 (c) 2001-2002 Daniel Wallner; T80(b) MikeJ,
 //  TobiFlex, Sean Riddle; T80(c) v350 / 351 (c) 2018 Sorgelig and contributors (MiSTer-devel lineage).
 //  Phoenix core additions (runtime I8080 = 8080 mode, I8085 RIM / SIM / SOD) by Rodimus.
+//  8085 interrupts (RST 5.5 / 6.5 / 7.5, TRAP, SIM masks, RIM state; behaviour per MAME i8085) by Rodimus, 2026-12-04.
+//  8085 T-state counts are not modelled yet: 8080 mode keeps T80's 8080 timing.
 //  Copyright (C) 2026 Rodimus  (SystemVerilog translation; Phoenix 8080 / 8085 additions)
 //  Based on T80 (VHDL):
 //    Copyright (c) 2001-2002 Daniel Wallner (jesus@opencores.org). All rights reserved.
@@ -2666,9 +2676,13 @@ module t80sv_core #(
     input  logic        DIRSet,        // load all registers from DIR
     input  logic [211:0] DIR,
     input  logic        I8080,         // MODE 0 build: 8080 mode while high
-    input  logic        I8085,         // 8080 mode: opcode 20 = RIM (A <= RIM_D), 30 = SIM (SOD)
-    input  logic [7:0]  RIM_D,
-    output logic        SOD
+    input  logic        I8085,         // 8080 mode: 8085 RIM (opcode 20) / SIM (opcode 30) / SOD / interrupts below
+    input  logic [7:0]  RIM_D,         // bit 7 = SID; bits 6:0 unused (RIM returns the interrupt state)
+    output logic        SOD,
+    input  logic        RST55,         // 8085 interrupt pins, active high, used only while I8085 (8080 mode):
+    input  logic        RST65,         //   RST 5.5 / 6.5 level, RST 7.5 rising edge, TRAP rising edge + level
+    input  logic        RST75,
+    input  logic        TRAP
 );
 
 localparam logic [2:0] aBC  = 3'b000;
@@ -2728,6 +2742,15 @@ logic        Auto_Wait_t1;
 logic        Auto_Wait_t2;
 logic        IncDecZ;
 logic        SOD_r;
+// 8085 interrupt state (used only while I85)
+logic        I85;                      // 8085 additions active: I8085 in 8080 mode
+logic  [2:0] M85;                      // SIM masks {M7.5, M6.5, M5.5}, 111 after reset
+logic        I75;                      // RST 7.5 edge flip-flop
+logic        TRAP_s;                   // TRAP pending: set by a rising edge, cleared while TRAP is low
+logic        OldRST75, OldTRAP;
+logic  [1:0] TrapIE;                   // {valid, IE before the TRAP}: the first RIM after a TRAP returns that IE
+logic  [7:0] Vec85;                    // NMICycle vector while I85: 24 TRAP, 3C RST 7.5, 34 RST 6.5, 2C RST 5.5
+logic        RIM_e, SIM_e;             // RIM / SIM execute (M1 T4)
 
 // ALU
 logic [7:0]  BusB, BusA, ALU_Q, F_Out;
@@ -2797,6 +2820,67 @@ assign NextIs_XY_Fetch = XY_State != 2'b00 && !XY_Ind &&
 
 assign Save_Mux = ExchangeRp ? BusB : (!Save_ALU_r ? DI_Reg : ALU_Q);
 
+//----------------------------------------------------------------------------
+// Q (Zilog Z80): SCF / CCF take flag bits 5 and 3 from (Q xor F) or A, where Q = F if the previous
+// instruction changed the flags and Q = 0 if it did not (POP AF and EX AF,AF' do not count; a prefix is
+// an instruction of its own). One bit is enough: QF = "the previous instruction wrote F", so Q xor F is 0
+// when QF = 1 and F when QF = 0. Fw collects the flag writes of the instruction in progress. An
+// instruction's last flag writes happen in T1 / T2 of the next opcode fetch (the ALU result of the last
+// M-cycle, and the block-instruction P/V, X, Y updates, while IR still holds the old opcode), so Fw passes to
+// QF at T3 of the opcode fetch, and SCF / CCF read QF at T4.
+// fw_now lists every write to F in the always_ff below except POP AF (Read_To_Reg_r 11011), EX AF,AF'
+// and DIRSet.
+//----------------------------------------------------------------------------
+logic QF, Fw, fw_now, fw_late;
+logic       BlkRep;                   // MCycle 4 of a repeating LDIR / CPIR / INIR / OTIR (and the D forms)
+logic [3:0] BTR_B;                    // INIR / OTIR family: B after the decrement (BusA at the P/V update)
+assign BlkRep = ISet == 2'b10 && IR[7:4] == 4'hB && !IR[2] && MCycle == 3'b100;
+
+// MEMPTR (WZ) +1 / -1: one shared adder. Every "WZ <= x + 1" of the T_Res address update (and the CPI / CPD
+// and block-repeat updates that override it) is x + 1 on the value selected here; the "{ACC, low + 1}" forms use
+// its low byte, and LD (nn),rr takes its second address from it. The selection follows the override order of
+// the always_ff below (CPI / CPD, then block repeat, then Set_Addr_To), so wz_sum always equals the expression
+// the selected assignment used to compute. Proven equivalent (yosys equiv_simple + equiv_induct, Modes 0 and 2)
+// to the separate adders it replaces; Quartus 17: -48 ALMs / -100 LUTs (2026-11-17).
+logic        CpiWZ;                   // CPI / CPD / CPIR / CPDR, end of the (HL) read
+logic [15:0] wz_in, wz_sum;
+assign CpiWZ = ISet == 2'b10 && IR[7:5] == 3'b101 && IR[2:0] == 3'b001 && MCycle == 3'b010;
+always_comb begin
+    if (CpiWZ)
+        wz_in = WZ;
+    else if (BlkRep && !mode[1] && IR[1])
+        wz_in = PC;
+    else case (Set_Addr_To)
+        aIOA:    wz_in = {ACC, DI_Reg};
+        aZI:     wz_in = Inc_WZ ? WZ : {DI_Reg, WZ[7:0]};
+        default: wz_in = RegBusC;     // aXY, aBC, aDE
+    endcase
+end
+assign wz_sum = wz_in + ((CpiWZ && IR[3]) ? 16'hFFFF : 16'h0001);
+assign fw_late = !(MCycle == 3'b001 && !TState[2]);            // the "MCycle > 1, or MCycle 1 TState > 3" branch
+assign fw_now  = (LDHLSP && MCycle == 3'b011 && TState == 3'd1) ||
+                 (ADDSPdd && TState == 3'd1) ||
+                 (fw_late && T_Res && (I_CPL || I_CCF || I_SCF)) ||
+                 (fw_late && ((TState == 3'd2 && I_BTR && IR[0]) || (TState == 3'd1 && I_BTR && !IR[0]))) ||
+                 (TState == 3'd3 && Special_LD[2] && !Special_LD[1]) ||
+                 ((!I_DJNZ && Save_ALU_r && ALU_Op_r[3:1] != 3'b101) || ALU_Op_r == 4'b1001) ||   // not SET / RES: F is written back unchanged
+                 (T_Res && I_INRC) ||
+                 I_BT || I_BC ||
+                 (BlkRep && T_Res);
+
+always_ff @(posedge CLK_n or posedge rst) begin
+    if (rst) begin
+        QF <= 1'b0;
+        Fw <= 1'b0;
+    end else if (ClkEn && !DIRSet) begin
+        if (MCycle == 3'b001 && TState == 3'd3) begin
+            QF <= Fw;
+            Fw <= fw_now;
+        end else if (fw_now)
+            Fw <= 1'b1;
+    end
+end
+
 // process-variable equivalents; only some bits of each are used
 /* verilator lint_off UNUSED */
 logic [15:0] DI_sext;
@@ -2841,6 +2925,7 @@ always_ff @(posedge CLK_n or posedge rst) begin
         XY_Ind <= 1'b0;
         I_RXDD <= 1'b0;
         SOD_r <= 1'b0;
+        BTR_B <= 4'h0;
     end else if (DIRSet) begin
         ACC <= DIR[7:0];
         F <= DIR[15:8];
@@ -2945,8 +3030,8 @@ always_ff @(posedge CLK_n or posedge rst) begin
                     A <= WZ;
                     PC <= WZ;
                 end else if (MCycle == MCycles && NMICycle) begin
-                    A <= 16'h0066;
-                    PC <= 16'h0066;
+                    A <= I85 ? {8'h00, Vec85} : 16'h0066;
+                    PC <= I85 ? {8'h00, Vec85} : 16'h0066;
                 end else if (((mode != 2'd3 && MCycle == 3'b011) || (mode == 2'd3 && MCycle == 3'b100)) && IntCycle && IStatus == 2'b10) begin
                     A[15:8] <= I;
                     A[7:0] <= WZ[7:0];
@@ -2955,8 +3040,11 @@ always_ff @(posedge CLK_n or posedge rst) begin
                 end else begin
                     case (Set_Addr_To)
                     aXY: begin
-                        if (XY_State == 2'b00)
+                        if (XY_State == 2'b00) begin
                             A <= RegBusC;
+                            if (SetWZ == 2'b01)
+                                WZ <= wz_sum;            // RLD / RRD: HL + 1
+                        end
                         else if (NextIs_XY_Fetch)
                             A <= PC;
                         else
@@ -2970,7 +3058,10 @@ always_ff @(posedge CLK_n or posedge rst) begin
                         else
                             A[15:8] <= ACC;
                         A[7:0] <= DI_Reg;
-                        WZ <= {ACC, DI_Reg} + 16'd1;
+                        if (SetWZ == 2'b10)
+                            WZ <= {ACC, wz_sum[7:0]};    // OUT (n),A: A, n + 1
+                        else
+                            WZ <= wz_sum;                // {A, n} + 1
                     end
                     aSP: A <= SP;
                     aBC: begin
@@ -2980,30 +3071,29 @@ always_ff @(posedge CLK_n or posedge rst) begin
                         end else begin
                             A <= RegBusC;
                             if (SetWZ == 2'b01)
-                                WZ <= RegBusC + 16'd1;
-                            if (SetWZ == 2'b10) begin
-                                WZ[7:0] <= RegBusC[7:0] + 8'd1;
-                                WZ[15:8] <= ACC;
-                            end
+                                WZ <= wz_sum;            // rr + 1
+                            if (SetWZ == 2'b10)
+                                WZ <= {ACC, wz_sum[7:0]};
                         end
                     end
                     aDE: begin
                         A <= RegBusC;
-                        if (SetWZ == 2'b10) begin
-                            WZ[7:0] <= RegBusC[7:0] + 8'd1;
-                            WZ[15:8] <= ACC;
-                        end
+                        if (SetWZ == 2'b01)
+                            WZ <= wz_sum;                // LD A,(DE): DE + 1
+                        if (SetWZ == 2'b10)
+                            WZ <= {ACC, wz_sum[7:0]};
                     end
                     aZI: begin
-                        if (Inc_WZ)
-                            A <= WZ + 16'd1;
-                        else begin
+                        if (Inc_WZ) begin
+                            A <= wz_sum;                 // WZ + 1
+                            WZ <= wz_sum;                // LD (nn),rr / LD rr,(nn): MEMPTR = nn + 1
+                        end else begin
                             A[15:8] <= DI_Reg;
                             A[7:0] <= WZ[7:0];
-                            if (SetWZ == 2'b10) begin
-                                WZ[7:0] <= WZ[7:0] + 8'd1;
-                                WZ[15:8] <= ACC;
-                            end
+                            if (SetWZ == 2'b01)
+                                WZ <= wz_sum;            // LD A,(nn): nn + 1
+                            if (SetWZ == 2'b10)
+                                WZ <= {ACC, wz_sum[7:0]};
                         end
                     end
                     default: begin
@@ -3017,6 +3107,33 @@ always_ff @(posedge CLK_n or posedge rst) begin
 
                 if (SetWZ == 2'b11)
                     WZ <= ID16;
+
+                // CPI / CPD (and CPIR / CPDR when they stop): MEMPTR + 1 / - 1, at the end of the (HL) read.
+                // A repeating CPIR / CPDR then sets MEMPTR = PC + 1 in MCycle 3 (I_BC, below).
+                if (CpiWZ)
+                    WZ <= wz_sum;                // WZ - 1 (CPD) / WZ + 1 (CPI)
+
+                // A repeating block instruction (MCycle 4 only runs when it repeats; PC is back at the
+                // instruction): flag bits 5 / 3 = PC bits 13 / 11. INIR / INDR / OTIR / OTDR also change H and
+                // P/V by the carry and B, and set MEMPTR = PC + 1 (LDIR / CPIR set it in MCycle 3, below).
+                // N = bit 7 of the byte transferred, C = H = carry of the INI / OUTI sum (set in MCycle 3).
+                if (BlkRep && !mode[1]) begin
+                    F[Flag_Y] <= PC[13];
+                    F[Flag_X] <= PC[11];
+                    if (IR[1]) begin
+                        WZ <= wz_sum;                // PC + 1
+                        if (F[Flag_C]) begin
+                            if (F[Flag_N]) begin
+                                F[Flag_P] <= F[Flag_P] ^ (^(BTR_B[2:0] - 3'd1));
+                                F[Flag_H] <= BTR_B[3:0] == 4'h0;
+                            end else begin
+                                F[Flag_P] <= F[Flag_P] ^ (^(BTR_B[2:0] + 3'd1));
+                                F[Flag_H] <= BTR_B[3:0] == 4'hF;
+                            end
+                        end else
+                            F[Flag_P] <= F[Flag_P] ^ (^BTR_B[2:0]);
+                    end
+                end
 
                 Save_ALU_r <= Save_ALU;
                 ALU_Op_r <= ALU_Op;
@@ -3047,16 +3164,16 @@ always_ff @(posedge CLK_n or posedge rst) begin
                     end
                     if (I_CCF) begin
                         F[Flag_C] <= ~F[Flag_C];
-                        F[Flag_Y] <= ACC[5];
+                        F[Flag_Y] <= ACC[5] | (!mode[1] && !QF && F[Flag_Y]);   // (Q xor F) or A
                         F[Flag_H] <= F[Flag_C];
-                        F[Flag_X] <= ACC[3];
+                        F[Flag_X] <= ACC[3] | (!mode[1] && !QF && F[Flag_X]);
                         F[Flag_N] <= 1'b0;
                     end
                     if (I_SCF) begin
                         F[Flag_C] <= 1'b1;
-                        F[Flag_Y] <= ACC[5];
+                        F[Flag_Y] <= ACC[5] | (!mode[1] && !QF && F[Flag_Y]);
                         F[Flag_H] <= 1'b0;
-                        F[Flag_X] <= ACC[3];
+                        F[Flag_X] <= ACC[3] | (!mode[1] && !QF && F[Flag_X]);
                         F[Flag_N] <= 1'b0;
                     end
                 end
@@ -3067,6 +3184,7 @@ always_ff @(posedge CLK_n or posedge rst) begin
                 F[Flag_C] <= ioq_sum[8];
                 F[Flag_H] <= ioq_sum[8];
                 F[Flag_P] <= ~^ioq_par[7:0];
+                BTR_B <= BusA[3:0];
             end
 
             if (TState == 3'd2 && WAIT_n) begin
@@ -3232,11 +3350,12 @@ always_ff @(posedge CLK_n or posedge rst) begin
                 DO <= ALU_Q;
         end
 
-        // 8085 RIM: opcode 20 loads A last in M1 (after any write-back of the previous instruction)
-        if (I8085 && mode == 2'd2 && MCycle == 3'b001 && TState == 3'd4 && ISet == 2'b00 && IR == 8'h20)
-            ACC <= RIM_D;
-        // 8085 SIM: opcode 30, A[6] (SOE) latches A[7] into SOD; the interrupt-mask half is not modelled
-        if (I8085 && mode == 2'd2 && MCycle == 3'b001 && TState == 3'd4 && ISet == 2'b00 && IR == 8'h30 && ACC[6])
+        // 8085 RIM: opcode 20 loads A last in M1 (after any write-back of the previous instruction):
+        // SID (RIM_D[7]), I7.5, RST 6.5 / 5.5 pin levels, IE (the pre-TRAP IE on the first RIM after a TRAP), masks
+        if (RIM_e)
+            ACC <= {RIM_D[7], I75, RST65, RST55, TrapIE[1] ? TrapIE[0] : IntE_FF1, M85};
+        // 8085 SIM: opcode 30, A[6] (SOE) latches A[7] into SOD (masks and R7.5: main state machine)
+        if (SIM_e && ACC[6])
             SOD_r <= ACC[7];
     end
 end
@@ -3304,8 +3423,10 @@ always_ff @(posedge CLK_n) begin
 end
 
 always_comb begin
-    if ((TState == 3'd2 || (TState == 3'd3 && MCycle == 3'b001 && IncDec_16[2])) && XY_State == 2'b00)
-        RegAddrA = {Alternate, IncDec_16[1:0]};            // 16-bit increment / decrement
+    // 16-bit increment / decrement. With DD / FD the prefix only replaces HL: INC / DEC BC, DE keep their pair.
+    if ((TState == 3'd2 || (TState == 3'd3 && MCycle == 3'b001 && IncDec_16[2])) &&
+        (XY_State == 2'b00 || !IncDec_16[1]))
+        RegAddrA = {Alternate, IncDec_16[1:0]};
     else if ((TState == 3'd2 || (TState == 3'd3 && MCycle == 3'b001 && IncDec_16[2])) && IncDec_16[1:0] == 2'b10)
         RegAddrA = {XY_State[1], 2'b11};
     else if (ExchangeDH && TState == 3'd3)
@@ -3480,14 +3601,22 @@ assign IntE       = IntE_FF1;
 assign IORQ       = IORQ_i;
 assign Stop       = I_DJNZ;
 assign SOD        = SOD_r;
+assign I85        = I8085 && mode == 2'd2;
+assign RIM_e      = I85 && MCycle == 3'b001 && TState == 3'd4 && ISet == 2'b00 && IR == 8'h20;
+assign SIM_e      = I85 && MCycle == 3'b001 && TState == 3'd4 && ISet == 2'b00 && IR == 8'h30;
+logic unused_rim_d;                    // RIM_D[6:0]: unused since 2026-12-04 (RIM builds them)
+assign unused_rim_d = ^RIM_D[6:0];
 
 //----------------------------------------------------------------------------
 // Main state machine
 //----------------------------------------------------------------------------
 // OldNMI_n and BusReq_s / BusAck are not reset in T80 (BusReq_s / BusAck power up 0)
 always_ff @(posedge CLK_n) begin
-    if (RESET_n && !DIRSet)
+    if (RESET_n && !DIRSet) begin
         OldNMI_n <= NMI_n;
+        OldRST75 <= RST75;
+        OldTRAP <= TRAP;
+    end
 end
 
 always_ff @(posedge CLK_n or posedge rst) begin
@@ -3505,14 +3634,39 @@ always_ff @(posedge CLK_n or posedge rst) begin
         Auto_Wait_t2 <= 1'b0;
         M1_n <= 1'b1;
         NMI_s <= 1'b0;
+        M85 <= 3'b111;
+        I75 <= 1'b0;
+        TRAP_s <= 1'b0;
+        TrapIE <= 2'b00;
+        Vec85 <= 8'h66;
     end else if (DIRSet) begin
         IntE_FF2 <= DIR[211];
         IntE_FF1 <= DIR[210];
     end else begin
         if (!NMI_n && OldNMI_n)
             NMI_s <= 1'b1;
+        // 8085 pins (MAME i8085): RST 7.5 sets its flip-flop on a rising edge, masked or not; TRAP is pending
+        // from a rising edge for as long as it stays high
+        if (I85) begin
+            if (RST75 && !OldRST75)
+                I75 <= 1'b1;
+            if (TRAP && !OldTRAP)
+                TRAP_s <= 1'b1;
+            else if (!TRAP)
+                TRAP_s <= 1'b0;
+        end
 
         if (CEN) begin
+            // 8085 SIM: A[3] (MSE) loads the masks from A[2:0], A[4] clears the RST 7.5 flip-flop.
+            // RIM consumes the saved pre-TRAP IE. Same enable as the register file (ClkEn).
+            if (SIM_e && ClkEn) begin
+                if (ACC[3])
+                    M85 <= ACC[2:0];
+                if (ACC[4])
+                    I75 <= 1'b0;
+            end
+            if (RIM_e && ClkEn)
+                TrapIE <= 2'b00;
             Auto_Wait_t2 <= Auto_Wait_t1;
             if (T_Res) begin
                 Auto_Wait_t1 <= 1'b0;
@@ -3570,6 +3724,29 @@ always_ff @(posedge CLK_n or posedge rst) begin
                                 NMI_s <= 1'b0;
                                 NMICycle <= 1'b1;
                                 IntE_FF1 <= 1'b0;
+                                Vec85 <= 8'h66;
+                            // 8085 interrupts reuse the NMI push + jump with an 8085 vector; priority TRAP, RST 7.5,
+                            // 6.5, 5.5, then INTR. TRAP ignores IE; the others need IE, an unmasked source and
+                            // the instruction after EI to have run. Every accepted one clears IE.
+                            end else if (I85 && TRAP_s) begin
+                                TRAP_s <= 1'b0;
+                                NMICycle <= 1'b1;
+                                Vec85 <= 8'h24;
+                                TrapIE <= {1'b1, IntE_FF1};
+                                IntE_FF1 <= 1'b0;
+                                IntE_FF2 <= 1'b0;
+                            end else if (I85 && IntE_FF1 && !SetEI &&
+                                         ((I75 && !M85[2]) || (RST65 && !M85[1]) || (RST55 && !M85[0]))) begin
+                                NMICycle <= 1'b1;
+                                IntE_FF1 <= 1'b0;
+                                IntE_FF2 <= 1'b0;
+                                if (I75 && !M85[2]) begin
+                                    I75 <= 1'b0;
+                                    Vec85 <= 8'h3C;
+                                end else if (RST65 && !M85[1])
+                                    Vec85 <= 8'h34;
+                                else
+                                    Vec85 <= 8'h2C;
                             end else if (IntE_FF1 && !INT_n && Prefix == 2'b00 && !SetEI) begin
                                 IntCycle <= 1'b1;
                                 IntE_FF1 <= 1'b0;
@@ -3625,7 +3802,7 @@ endmodule
 //  SystemVerilog translation of T80s / T80se / T80sed / T80pa / T8080se / GBse / T80a / T80as.vhd.
 //  T80 (c) 2001-2002 Daniel Wallner; T80(b) MikeJ, TobiFlex, Sean Riddle; T80(c) v350 / 351 (c) 2018
 //  Sorgelig and contributors (MiSTer-devel lineage); T80a bus timing by Fabio Belavenuto and Charlie Ingley.
-//  Phoenix core additions (I8080 / I8085 / RIM_D / SOD) by Rodimus.
+//  Phoenix core additions (I8080 / I8085 / RIM_D / SOD) by Rodimus; 8085 interrupt pins (RST 5.5 / 6.5 / 7.5, TRAP) 2026-12-04.
 //  Copyright (C) 2026 Rodimus  (SystemVerilog translation; Phoenix 8080 / 8085 additions)
 //  Based on T80 (VHDL):
 //    Copyright (c) 2001-2002 Daniel Wallner (jesus@opencores.org). All rights reserved.
@@ -3675,8 +3852,12 @@ module t80sv #(
     input  logic         dirset,       // load every register from dir
     input  logic [211:0] dir,          // IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
     input  logic         i8080,        // MODE 0: 8080 mode while high (Phoenix)
-    input  logic         i8085,        // 8080 mode: RIM (opcode 20) / SIM (opcode 30)
-    input  logic [7:0]   rim_d,
+    input  logic         i8085,        // 8080 mode: 8085 RIM (opcode 20) / SIM (opcode 30) / interrupts
+    input  logic [7:0]   rim_d,        // bit 7 = SID; bits 6:0 unused
+    input  logic         rst55,        // 8085 interrupt pins (active high, I8085 only)
+    input  logic         rst65,
+    input  logic         rst75,
+    input  logic         trap,
     output logic [15:0]  a,
     output logic [7:0]   dout,
     output logic         m1_n,
@@ -3723,7 +3904,8 @@ t80sv_core #(.MODE(MODE), .IOWAIT(CORE_IOWAIT), .Flag_C(Flag_C), .Flag_N(Flag_N)
     .BUSRQ_n(core_busrq_n), .M1_n(core_m1_n), .IORQ(IORQ), .NoRead(NoRead), .Write(Write), .RFSH_n(core_rfsh_n),
     .HALT_n(core_halt_n), .BUSAK_n(core_busak_n), .A(core_a), .DInst(di), .DI(DI_Reg), .DO(core_do), .MC(MCycle),
     .TS(TState), .IntCycle_n(IntCycle_n), .IntE(inte), .Stop(stop), .R800_mode(r800_mode), .out0(out0),
-    .REG(reg_o), .DIRSet(dirset), .DIR(dir), .I8080(i8080), .I8085(i8085), .RIM_D(rim_d), .SOD(sod)
+    .REG(reg_o), .DIRSet(dirset), .DIR(dir), .I8080(i8080), .I8085(i8085), .RIM_D(rim_d), .SOD(sod),
+    .RST55(rst55), .RST65(rst65), .RST75(rst75), .TRAP(trap)
 );
 
 assign halt_n = core_halt_n;
@@ -4195,7 +4377,7 @@ endmodule
 //
 //  T80 (c) 2001-2002 Daniel Wallner; T80(b) MikeJ, TobiFlex, Sean Riddle; T80(c) v350 / 351 (c) 2018
 //  Sorgelig and contributors (MiSTer-devel lineage); T80a bus timing by Fabio Belavenuto and Charlie Ingley.
-//  Phoenix core additions (I8080 / I8085 / RIM_D / SOD on t80sv_T80pa) by Rodimus.
+//  Phoenix core additions (I8080 / I8085 / RIM_D / SOD on t80sv_T80pa) by Rodimus; 8085 interrupt pins 2026-12-04.
 //  Copyright (C) 2026 Rodimus  (SystemVerilog translation; Phoenix 8080 / 8085 additions)
 //  Based on T80 (VHDL):
 //    Copyright (c) 2001-2002 Daniel Wallner (jesus@opencores.org). All rights reserved.
@@ -4249,7 +4431,8 @@ t80sv #(.MODE(Mode), .T2WRITE(T2Write), .IOWAIT(IOWait), .BUS(0)) u (
     .busrq_n(BUSRQ_n), .di(DI), .out0(OUT0), .r800_mode(1'b0), .dirset(1'b0), .dir(212'd0), .i8080(1'b0), .i8085(1'b0),
     .rim_d(8'h00), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n), .rd_n(RD_n), .wr_n(WR_n),
     .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(), .sod(), .doe(), .bus_oe(),
-    .dbin(), .sync(), .vait(), .hlda()
+    .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
@@ -4282,7 +4465,8 @@ t80sv #(.MODE(Mode), .T2WRITE(T2Write), .IOWAIT(IOWait), .BUS(0)) u (
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(DI), .out0(1'b0), .r800_mode(1'b0), .dirset(1'b0), .dir(212'd0),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n),
     .rd_n(RD_n), .wr_n(WR_n), .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(),
-    .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda()
+    .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
@@ -4311,7 +4495,8 @@ t80sv #(.MODE(0), .T2WRITE(1), .IOWAIT(1), .BUS(1)) u (
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(DI), .out0(1'b0), .r800_mode(1'b0), .dirset(1'b0), .dir(212'd0),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n),
     .rd_n(RD_n), .wr_n(WR_n), .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(),
-    .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda()
+    .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
@@ -4348,11 +4533,13 @@ t80sv #(.MODE(Mode), .BUS(2)) u (
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(DI), .out0(OUT0), .r800_mode(R800_mode), .dirset(DIRSet), .dir(DIR),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n),
     .rd_n(RD_n), .wr_n(WR_n), .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(REG),
-    .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda()
+    .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
-// T80pa with the Phoenix core additions: I8080 (8080 mode on a Mode 0 build), I8085 RIM / SIM, RIM_D, SOD
+// T80pa with the Phoenix core additions: I8080 (8080 mode on a Mode 0 build), I8085 RIM / SIM, RIM_D (bit 7 = SID),
+// SOD, 8085 interrupt pins RST55 / RST65 / RST75 / TRAP (active high, unconnected = 0)
 module t80sv_T80pa_phx #(
     parameter int Mode = 0
 ) (
@@ -4383,14 +4570,19 @@ module t80sv_T80pa_phx #(
     input  tri0  I8080,
     input  tri0  I8085,
     input  tri0  [7:0] RIM_D,
-    output logic         SOD
+    output logic         SOD,
+    input  tri0  RST55,
+    input  tri0  RST65,
+    input  tri0  RST75,
+    input  tri0  TRAP
 );
 t80sv #(.MODE(Mode), .BUS(2)) u (
     .clk(CLK), .reset_n(RESET_n), .cen(1'b0), .cen_p(CEN_p), .cen_n(CEN_n), .wait_n(WAIT_n), .int_n(INT_n),
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(DI), .out0(OUT0), .r800_mode(R800_mode), .dirset(DIRSet), .dir(DIR),
     .i8080(I8080), .i8085(I8085), .rim_d(RIM_D), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n),
     .rd_n(RD_n), .wr_n(WR_n), .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(REG),
-    .sod(SOD), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda()
+    .sod(SOD), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(RST55), .rst65(RST65), .rst75(RST75), .trap(TRAP)
 );
 endmodule
 
@@ -4419,7 +4611,8 @@ t80sv #(.MODE(Mode), .T2WRITE(T2Write), .IOWAIT(0), .BUS(3)) u (
     .nmi_n(1'b1), .busrq_n(HOLD), .di(DI), .out0(1'b0), .r800_mode(1'b0), .dirset(1'b0), .dir(212'd0),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(A), .dout(DO), .m1_n(), .mreq_n(), .iorq_n(), .rd_n(),
     .wr_n(WR_n), .rfsh_n(), .halt_n(), .busak_n(), .inte(INTE), .stop(), .reg_o(), .sod(), .doe(), .bus_oe(),
-    .dbin(DBIN), .sync(SYNC), .vait(VAIT), .hlda(HLDA)
+    .dbin(DBIN), .sync(SYNC), .vait(VAIT), .hlda(HLDA),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
@@ -4453,7 +4646,8 @@ t80sv #(.MODE(3), .T2WRITE(T2Write), .IOWAIT(IOWait), .BUS(4), .Flag_S(0), .Flag
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(DI), .out0(1'b0), .r800_mode(1'b0), .dirset(1'b0), .dir(212'd0),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n),
     .rd_n(RD_n), .wr_n(WR_n), .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(STOP),
-    .reg_o(), .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda()
+    .reg_o(), .sod(), .doe(), .bus_oe(), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
@@ -4488,7 +4682,8 @@ t80sv #(.MODE(Mode), .IOWAIT(IOWait), .BUS(5)) u (
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(D), .out0(1'b0), .r800_mode(R800_mode), .dirset(1'b0), .dir(212'd0),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(a_i), .dout(do_i), .m1_n(M1_n), .mreq_n(mreq_n_i),
     .iorq_n(iorq_n_i), .rd_n(rd_n_i), .wr_n(wr_n_i), .rfsh_n(rfsh_n_i), .halt_n(HALT_n), .busak_n(BUSAK_n),
-    .inte(), .stop(), .reg_o(), .sod(), .doe(doe), .bus_oe(bus_oe), .dbin(), .sync(), .vait(), .hlda()
+    .inte(), .stop(), .reg_o(), .sod(), .doe(doe), .bus_oe(bus_oe), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 assign MREQ_n = bus_oe ? mreq_n_i : 1'bz;
 assign IORQ_n = bus_oe ? iorq_n_i : 1'bz;
@@ -4526,7 +4721,8 @@ t80sv #(.MODE(Mode), .BUS(6)) u (
     .nmi_n(NMI_n), .busrq_n(BUSRQ_n), .di(DI), .out0(1'b0), .r800_mode(1'b0), .dirset(1'b0), .dir(212'd0),
     .i8080(1'b0), .i8085(1'b0), .rim_d(8'h00), .a(A), .dout(DO), .m1_n(M1_n), .mreq_n(MREQ_n), .iorq_n(IORQ_n),
     .rd_n(RD_n), .wr_n(WR_n), .rfsh_n(RFSH_n), .halt_n(HALT_n), .busak_n(BUSAK_n), .inte(), .stop(), .reg_o(),
-    .sod(), .doe(DOE), .bus_oe(), .dbin(), .sync(), .vait(), .hlda()
+    .sod(), .doe(DOE), .bus_oe(), .dbin(), .sync(), .vait(), .hlda(),
+    .rst55(1'b0), .rst65(1'b0), .rst75(1'b0), .trap(1'b0)
 );
 endmodule
 
@@ -4578,11 +4774,12 @@ t80sv_core #(.MODE(Mode), .IOWAIT(IOWait), .Flag_C(Flag_C), .Flag_N(Flag_N), .Fl
     .M1_n(M1_n), .IORQ(IORQ), .NoRead(NoRead), .Write(Write), .RFSH_n(RFSH_n), .HALT_n(HALT_n), .BUSAK_n(BUSAK_n),
     .A(A), .DInst(DInst), .DI(DI), .DO(DO), .MC(MC), .TS(TS), .IntCycle_n(IntCycle_n), .IntE(IntE), .Stop(Stop),
     .R800_mode(R800_mode), .out0(out0), .REG(REG), .DIRSet(DIRSet), .DIR(DIR), .I8080(1'b0), .I8085(1'b0),
-    .RIM_D(8'h00), .SOD()
+    .RIM_D(8'h00), .SOD(),
+    .RST55(1'b0), .RST65(1'b0), .RST75(1'b0), .TRAP(1'b0)
 );
 endmodule
 
-// T80 entity of the Phoenix copy: Mode_g generic, runtime I8080 / I8085 / RIM_D, SOD
+// T80 entity of the Phoenix copy: Mode_g generic, runtime I8080 / I8085 / RIM_D, SOD, 8085 interrupt pins
 module t80sv_T80_phx #(
     parameter int Mode_g = 0,
     parameter int IOWait = 0,
@@ -4626,7 +4823,11 @@ module t80sv_T80_phx #(
     input  tri0  I8080,
     input  tri0  I8085,
     input  tri0  [7:0] RIM_D,
-    output logic         SOD
+    output logic         SOD,
+    input  tri0  RST55,
+    input  tri0  RST65,
+    input  tri0  RST75,
+    input  tri0  TRAP
 );
 t80sv_core #(.MODE(Mode_g), .IOWAIT(IOWait), .Flag_C(Flag_C), .Flag_N(Flag_N), .Flag_P(Flag_P), .Flag_X(Flag_X),
              .Flag_H(Flag_H), .Flag_Y(Flag_Y), .Flag_Z(Flag_Z), .Flag_S(Flag_S)) u0 (
@@ -4634,6 +4835,6 @@ t80sv_core #(.MODE(Mode_g), .IOWAIT(IOWait), .Flag_C(Flag_C), .Flag_N(Flag_N), .
     .M1_n(M1_n), .IORQ(IORQ), .NoRead(NoRead), .Write(Write), .RFSH_n(RFSH_n), .HALT_n(HALT_n), .BUSAK_n(BUSAK_n),
     .A(A), .DInst(DInst), .DI(DI), .DO(DO), .MC(MC), .TS(TS), .IntCycle_n(IntCycle_n), .IntE(IntE), .Stop(Stop),
     .R800_mode(R800_mode), .out0(out0), .REG(REG), .DIRSet(DIRSet), .DIR(DIR), .I8080(I8080), .I8085(I8085),
-    .RIM_D(RIM_D), .SOD(SOD)
+    .RIM_D(RIM_D), .SOD(SOD), .RST55(RST55), .RST65(RST65), .RST75(RST75), .TRAP(TRAP)
 );
 endmodule

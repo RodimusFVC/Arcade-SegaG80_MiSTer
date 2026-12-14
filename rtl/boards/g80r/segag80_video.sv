@@ -3,6 +3,8 @@
 module segag80_video (
     output ram_pool_pkg::pram_i_t vram_pr_i,
     input  ram_pool_pkg::pram_o_t vram_pr_o,
+    output ram_pool_pkg::pram_i_t pal_pr_i,
+    input  ram_pool_pkg::pram_o_t pal_pr_o,
     input              clk,
     input              reset,
 
@@ -53,13 +55,21 @@ module segag80_video (
 
     assign cpu_dout = vram_cpu_rd;
 
-    reg [7:0] pal [0:127];   // POOL-EXCEPTION: 128 bytes, read combinationally (pal_entry)
+    // Palette in RAM-pool block 5, port A only: the scan read and the CPU write share one port (a write clock
+    // returns the written byte, so that clock keeps the previous read). The read is registered, so every other
+    // input of the colour path below is registered once to stay aligned with it.
     wire [6:0] pal_wr_addr = {bg_pal_write, cpu_addr[5:0]};
+    wire [6:0] pal_index;
+    assign pal_pr_i = '{a_addr: {9'd0, pal_we ? pal_wr_addr : pal_index}, a_d: cpu_din, a_we: pal_we,
+                        b_addr: 16'd0, b_d: 8'd0, b_we: 1'b0};
 
+    reg       pal_we_d;
+    reg [7:0] pal_hold;
     always @(posedge clk) begin
-        if (pal_we)
-            pal[pal_wr_addr] <= cpu_din;
+        pal_we_d <= pal_we;
+        if (!pal_we_d) pal_hold <= pal_pr_o.a_q;
     end
+    wire [7:0] pal_entry = pal_we_d ? pal_hold : pal_pr_o.a_q;
 
     function [7:0] dac3;
         input [2:0] v;
@@ -163,23 +173,32 @@ module segag80_video (
 
     wire       fg_clear   = bg_board & (pixel_2bit == 2'b00);
     wire [6:0] bg_index   = bg_enable ? {1'b1, bg_color, bg_pix} : 7'd0;
-    wire [6:0] pal_index  = fg_clear ? bg_index
-                                     : {1'b0, tile_code_cur[7:4], pixel_2bit};
-    wire [7:0] pal_entry  = pal[pal_index];
+    assign pal_index = fg_clear ? bg_index
+                                : {1'b0, tile_code_cur[7:4], pixel_2bit};
 
     wire active = (h_cnt < 9'd256) && (v_cnt < 9'd224);
 
+    reg       active_d, so_board_d, so_show_d, tc_one_d;
+    reg [5:0] so_color6_d, so_raw6_d;
+    always @(posedge clk) begin
+        active_d    <= active;
+        so_board_d  <= so_board;
+        so_show_d   <= so_show;
+        tc_one_d    <= (tile_code_cur[7:4] == 4'd1);
+        so_color6_d <= so_color6;
+        so_raw6_d   <= so_raw6;
+    end
+
     wire fg_black   = (pal_entry == 8'd0);
-    wire so_visible = so_board & fg_black & so_show;
+    wire so_visible = so_board_d & fg_black & so_show_d;
 
-    assign so_detect_set = active & so_board & (so_raw6 != 6'd0) & ~fg_black
-                         & (tile_code_cur[7:4] == 4'd1);
+    assign so_detect_set = active_d & so_board_d & (so_raw6_d != 6'd0) & ~fg_black & tc_one_d;
 
-    assign r_out = !active    ? 8'd0 :
-                   so_visible ? dac2_so(so_color6[5:4]) : dac3(pal_entry[2:0]);
-    assign g_out = !active    ? 8'd0 :
-                   so_visible ? dac2_so(so_color6[3:2]) : dac3(pal_entry[5:3]);
-    assign b_out = !active    ? 8'd0 :
-                   so_visible ? dac2_so(so_color6[1:0]) : dac2(pal_entry[7:6]);
+    assign r_out = !active_d  ? 8'd0 :
+                   so_visible ? dac2_so(so_color6_d[5:4]) : dac3(pal_entry[2:0]);
+    assign g_out = !active_d  ? 8'd0 :
+                   so_visible ? dac2_so(so_color6_d[3:2]) : dac3(pal_entry[5:3]);
+    assign b_out = !active_d  ? 8'd0 :
+                   so_visible ? dac2_so(so_color6_d[1:0]) : dac2(pal_entry[7:6]);
 
 endmodule

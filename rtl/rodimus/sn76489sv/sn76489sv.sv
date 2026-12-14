@@ -12,7 +12,7 @@
 //    5 Sega VDP PSG      16-bit LFSR, taps 0x0001 / 0x0008, period 0 = 0 (TI chips: 0 = 0x400)
 //    6 NCR8496           16-bit LFSR, taps 0x0002 / 0x0020, XNOR, LFSR reset only when the mode bit changes
 //
-//  Pins = master chip_pool_pkg sn76489_i_t / sn76489_o_t (jt89's): ce = the chip's CLOCK pin rate.
+//  Pins = master chip_pool_pkg sn76489_i_t / sn76489_o_t: ce = the chip's CLOCK pin rate.
 //  Timing: one update tick per 16 ce (2 ce without the /8 divider); a write is taken on the clock /CS and /WE are
 //  both low after either was high; READY is low for 32 ce (4 without the divider) after it, as MAME's ready timer.
 //  Output: as the real chip (and MAME), each channel v while its output bit is high, 0 while low (v = 255 x 2 dB

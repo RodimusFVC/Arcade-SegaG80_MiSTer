@@ -120,7 +120,7 @@ chip_pool_pkg::sn76489_o_t [1:0] sn76489_o;
 
 genvar sn;
 generate
-    for (sn = 0; sn < 2; sn++) begin : g_sn76489
+    for (sn = 0; sn < 2; sn = sn + 1) begin : g_sn76489
         sn76489sv #(.VARIANT(2)) sn76489 (
             .rst(sn76489_i[sn].rst), .clk(clk_sys), .ce(sn76489_i[sn].ce), .wr_n(sn76489_i[sn].wr_n),
             .cs_n(sn76489_i[sn].cs_n), .din(sn76489_i[sn].din), .sound(sn76489_o[sn].sound), .ready(sn76489_o[sn].ready)
@@ -137,13 +137,14 @@ endgenerate
 //   rom7  6x4K index 7 [14:12]   Space Odyssey tile planes 0-5        rom8   8K  index 6  Sindbad sound program
 //   rom9   2K  index 5           005 tune ROM                        rom10  32B index 10 005 divisor PROM
 //   rom11  1K  index 6           Monster Bash 7751 program           rom12  8K  index 9  Monster Bash 7751 samples
+//   rom13  32B index 12          Monster Bash music PROM
 wire [15:0] rom0_a;  wire [7:0] rom0_d;    wire [10:0] rom1_a;  wire [7:0] rom1_d;
 wire [12:0] rom2_a;  wire [7:0] rom2_d;    wire [14:0] rom3_a;  wire [7:0] rom3_d;
 wire [12:0] rom4_a;  wire [7:0] rom4_d;    wire [12:0] rom5_a;  wire [7:0] rom5_d;
 wire [13:0] rom6_a;  wire [7:0] rom6_d;    wire [11:0] rom7_a;  wire [5:0][7:0] rom7_d;
 wire [12:0] rom8_a;  wire [7:0] rom8_d;    wire [10:0] rom9_a;  wire [7:0] rom9_d;
 wire  [4:0] rom10_a; wire [7:0] rom10_d;   wire  [9:0] rom11_a; wire [7:0] rom11_d;
-wire [12:0] rom12_a; wire [7:0] rom12_d;
+wire [12:0] rom12_a; wire [7:0] rom12_d;   wire  [4:0] rom13_a; wire [7:0] rom13_d;
 
 wire ld_idx0 = ioctl_wr & (ioctl_index == 8'd0);
 wire ld_idx7 = ioctl_wr & (ioctl_index == 8'd7);
@@ -189,7 +190,7 @@ dpram_dc #(.widthad_a(14)) rom6 (
 );
 genvar pl;
 generate
-    for (pl = 0; pl < 6; pl++) begin : g_rom7
+    for (pl = 0; pl < 6; pl = pl + 1) begin : g_rom7
         dpram_dc #(.widthad_a(12)) rom7 (
             .clock_a(clk_sys), .address_a(ioctl_addr[11:0]), .data_a(ioctl_data),
             .wren_a(ld_idx7 & (ioctl_addr[14:12] == pl)), .q_a(),
@@ -217,6 +218,10 @@ dpram_dc #(.widthad_a(13)) rom12 (
     .clock_a(clk_sys), .address_a(ioctl_addr[12:0]), .data_a(ioctl_data), .wren_a(ioctl_wr & (ioctl_index == 8'd9)), .q_a(),
     .clock_b(clk_sys), .address_b(rom12_a), .data_b(8'd0), .wren_b(1'b0), .q_b(rom12_d)
 );
+dpram_dc #(.widthad_a(5)) rom13 (
+    .clock_a(clk_sys), .address_a(ioctl_addr[4:0]), .data_a(ioctl_data), .wren_a(ioctl_wr & (ioctl_index == 8'd12)), .q_a(),
+    .clock_b(clk_sys), .address_b(rom13_a), .data_b(8'd0), .wren_b(1'b0), .q_b(rom13_d)
+);
 
 /////////////////////////////  Shared RAM pool  /////////////////////////////
 
@@ -224,14 +229,15 @@ dpram_dc #(.widthad_a(13)) rom12 (
 //   block 1  8K  video RAM $E000-$FFFF           A = Z80, B = video scan
 //   block 2  2K  Sindbad Mystery sound work RAM  A = sound Z80
 //   block 3  4K  Sound Board program RAM         A = main Z80 ($D000 window), B = 8035 fetch
-//   block 4  1K  Sound Board work RAM            A = 8035 MOVX
-// BBD delay line (wider than 8 bits) - each marked POOL-EXCEPTION.
-localparam int RAM_BLOCKS = 5;
+//   block 4  2K  Sound Board work RAM (1K used)  A = 8035 MOVX
+//   blocks 2-4   Space Odyssey: BBD delay line, 1966 x 18 bits, one byte lane per block, A only
+//   block 5  128B palette                        A = Z80 write / video scan read
+localparam int RAM_BLOCKS = 6;
 function automatic int ram_aw(input int b);
     case (b)
         1:       ram_aw = 13;
         3:       ram_aw = 12;
-        4:       ram_aw = 10;
+        5:       ram_aw = 7;
         default: ram_aw = 11;
     endcase
 endfunction
@@ -241,7 +247,7 @@ ram_pool_pkg::pram_o_t [RAM_BLOCKS-1:0] pool_o;
 assign pool_i = g80r_pr_i;
 genvar n;
 generate
-    for (n = 0; n < RAM_BLOCKS; n++) begin : rpool
+    for (n = 0; n < RAM_BLOCKS; n = n + 1) begin : rpool
         dpram_dc #(.widthad_a(ram_aw(n))) ram (
             .clock_a(clk_sys), .address_a(pool_i[n].a_addr[ram_aw(n)-1:0]), .data_a(pool_i[n].a_d),
             .wren_a(pool_i[n].a_we), .q_a(pool_o[n].a_q),
@@ -253,7 +259,7 @@ endgenerate
 
 /////////////////////////////  Boards  /////////////////////////////
 
-// every video output registered once in clk_sys before it crosses into the video clock (palette path is combinational)
+// every video output registered once in clk_sys before it crosses into the video clock (colour path after the palette read is combinational)
 wire       brd_hsync, brd_vsync, brd_hblank, brd_vblank, brd_ce_pix;
 wire [7:0] brd_r, brd_g, brd_b;
 reg        vid_hsync_q, vid_vsync_q, vid_hblank_q, vid_vblank_q, vid_ce_pix_q;
@@ -273,7 +279,7 @@ g80r_board g80r (
     .rom3_a(rom3_a), .rom3_d(rom3_d), .rom4_a(rom4_a), .rom4_d(rom4_d), .rom5_a(rom5_a), .rom5_d(rom5_d),
     .rom6_a(rom6_a), .rom6_d(rom6_d), .rom7_a(rom7_a), .rom7_d(rom7_d), .rom8_a(rom8_a), .rom8_d(rom8_d),
     .rom9_a(rom9_a), .rom9_d(rom9_d), .rom10_a(rom10_a), .rom10_d(rom10_d), .rom11_a(rom11_a), .rom11_d(rom11_d),
-    .rom12_a(rom12_a), .rom12_d(rom12_d), .pr_i(g80r_pr_i), .pr_o(pool_o),
+    .rom12_a(rom12_a), .rom12_d(rom12_d), .rom13_a(rom13_a), .rom13_d(rom13_d), .pr_i(g80r_pr_i), .pr_o(pool_o),
     .reset(reset),
     .crt_flip(crt_flip),
     .h_center(h_center),

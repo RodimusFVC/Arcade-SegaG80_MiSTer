@@ -30,9 +30,10 @@ module g80r_board (
     output       [4:0] rom10_a, input  [7:0] rom10_d,
     output       [9:0] rom11_a, input  [7:0] rom11_d,
     output      [12:0] rom12_a, input  [7:0] rom12_d,
+    output       [4:0] rom13_a, input  [7:0] rom13_d,
 
-    output ram_pool_pkg::pram_i_t [4:0] pr_i,
-    input  ram_pool_pkg::pram_o_t [4:0] pr_o,
+    output ram_pool_pkg::pram_i_t [5:0] pr_i,
+    input  ram_pool_pkg::pram_o_t [5:0] pr_o,
 
     input                reset,
     input                crt_flip,
@@ -126,6 +127,13 @@ wire  [5:0] so_color6;
 wire  [5:0] so_raw6;
 
 wire        usb_en = (game_id == 3'd5);
+
+// RAM-pool blocks 2 / 3 / 4 = Sindbad Mystery sound RAM / USB program / USB work, or Space Odyssey's BBD delay line
+ram_pool_pkg::pram_i_t       sm_ram_pr_i, usb_pgm_pr_i, usb_work_pr_i;
+ram_pool_pkg::pram_i_t [2:0] bbd_pr_i;
+assign pr_i[2] = so_board ? bbd_pr_i[0] : sm_ram_pr_i;
+assign pr_i[3] = so_board ? bbd_pr_i[1] : usb_pgm_pr_i;
+assign pr_i[4] = so_board ? bbd_pr_i[2] : usb_work_pr_i;
 chip_pool_pkg::i8035_i_t usb_i8035_i, mbv_i8035_i;
 assign i8035_0_i = usb_en ? usb_i8035_i : mb_board ? mbv_i8035_i : '0;
 wire        usb_data_wr;
@@ -257,7 +265,7 @@ segag80_spaceod_bg spaceod_bg_inst (
 );
 
 sega_usb #(.CLK_HZ(15_468_480)) usb_inst (
-    .pgm_pr_i(pr_i[3]), .pgm_pr_o(pr_o[3]), .work_pr_i(pr_i[4]), .work_pr_o(pr_o[4]),
+    .pgm_pr_i(usb_pgm_pr_i), .pgm_pr_o(pr_o[3]), .work_pr_i(usb_work_pr_i), .work_pr_o(pr_o[4]),
     .i8035_i    (usb_i8035_i),
     .i8035_o    (i8035_0_o),
     .clk        (clk_sys),
@@ -308,7 +316,7 @@ segag80_bg bg_inst (
 );
 
 segag80_video video_inst (
-    .vram_pr_i(pr_i[1]), .vram_pr_o(pr_o[1]),
+    .vram_pr_i(pr_i[1]), .vram_pr_o(pr_o[1]), .pal_pr_i(pr_i[5]), .pal_pr_o(pr_o[5]),
     .clk              (clk_sys),
     .reset            (reset),
     .cpu_addr         (cpu_vram_addr),
@@ -411,7 +419,9 @@ spaceod_sound_io #(.CLK_HZ(15_468_480)) spaceod_snd_inst (
     .wr_ck1     (so_port_wr & (so_port_addr == 3'd6)),
     .enable     (so_board),
     .audio      (spaceod_sample),
-    .ce_snd     ()
+    .ce_snd     (),
+    .bbd_pr_i   (bbd_pr_i),
+    .bbd_pr_o   (pr_o[4:2])
 );
 
 localparam MBM_GAIN_LOG2 = 0;
@@ -421,13 +431,10 @@ wire signed [15:0] mb_music_sample;
 monsterb_music #(.CLK_HZ(15_468_480)) mb_music_inst (
     .tms36xx_0_i (tms36xx_0_i),
     .tms36xx_0_o (tms36xx_0_o),
-    .clk         (clk_sys),
-    .reset       (reset),
     .port_a_wr   (mb_music_wr),
     .port_a_din  (mb_music_din),
-    .ioctl_addr  (ioctl_addr[4:0]),
-    .ioctl_data  (ioctl_data),
-    .ioctl_wr    (ioctl_wr & (ioctl_index == 8'd12)),
+    .rom13_a     (rom13_a),
+    .rom13_d     (rom13_d),
     .audio       (mb_music_sample)
 );
 
@@ -436,7 +443,7 @@ localparam SM_GAIN_LOG2 = 4;   // sn76489sv unipolar sum 0..2040 << 4 = 0..32640
 wire signed [15:0] sindbadm_sample;
 
 sindbadm_sound #(.CLK_HZ(15_468_480), .GAIN_LOG2(SM_GAIN_LOG2)) sindbadm_snd_inst (
-    .rom8_a(rom8_a), .rom8_d(rom8_d), .ram_pr_i(pr_i[2]), .ram_pr_o(pr_o[2]),
+    .rom8_a(rom8_a), .rom8_d(rom8_d), .ram_pr_i(sm_ram_pr_i), .ram_pr_o(pr_o[2]),
     .z80_1_i(z80_1_i), .z80_1_o(z80_1_o), .sn76489_i(sn76489_i), .sn76489_o(sn76489_o),
     .clk        (clk_sys),
     .reset      (reset),

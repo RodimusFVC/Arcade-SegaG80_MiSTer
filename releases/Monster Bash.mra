@@ -37,6 +37,16 @@
         <dip name="Coin B" bits="12,15" ids="4C/1C,3C/1C,2C/1C,2 Coins/1 Credit 5/3 6/4,2 Coins/1 Credit 4/3,1C/1C,1 Coin/1 Credit 5/6,1 Coin/1 Credit 4/5,1 Coin/1 Credit 2/3,1C/2C,1 Coin/2 Credits 5/11,1 Coin/2 Credits 4/9,1C/3C,1C/4C,1C/5C,1C/6C" values="0,1,2,9,10,3,11,12,13,4,14,15,5,6,7,8"/>
     </switches>
 
+    <!-- Index 1: Config -->
+    <rom index="1">
+        <part>
+            01 15 00 00 FF FF D4 33 00 FE 80 80 00 01 80 80
+            11 00 00 00 12 00 01 00 16 13 03 05 00 14 04 02
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 09 0A 0D 0C 0B 16 00 00 00 00 00 00 00
+        </part>
+    </rom>
+
     <!-- Index 0: ROM -->
     <rom index="0" md5="none" zip="monsterb.zip">
         <part crc="19761be3" name="1778.cpu-u25"/>
@@ -63,16 +73,6 @@
         <part crc="41198a83" name="1799b.prom-u21"/>
         <part crc="6a062a04" name="1800b.prom-u22"/>
         <part crc="f38488fe" name="1801b.prom-u23"/>
-    </rom>
-
-    <!-- Index 1: Config -->
-    <rom index="1">
-        <part>
-            01 15 00 00 FF FF D4 33 00 FE 80 80 00 01 80 80
-            11 00 00 00 12 00 01 00 16 13 03 05 00 14 04 02
-            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
-            00 00 00 09 0A 0D 0C 0B 16 00 00 00 00 00 00 00
-        </part>
     </rom>
 
     <!-- Index 6: ROM -->

@@ -25,7 +25,10 @@ module spaceod_sound #(
     input  wire                enable,
 
     output wire signed [15:0]  audio,
-    output wire                ce_snd
+    output wire                ce_snd,
+
+    output ram_pool_pkg::pram_i_t [2:0] bbd_pr_i,
+    input  ram_pool_pkg::pram_o_t [2:0] bbd_pr_o
 );
 
     localparam [32:0] ACC_INC = 33'((longint'(SAMPLE_HZ) <<< 32) / longint'(CLK_HZ));
@@ -326,7 +329,7 @@ module spaceod_sound #(
     wire signed [17:0] bbd_out;
 
     so_bbd #(.DEPTH(BBD_DEPTH), .FB(BBD_FB)) u_bbd (
-        .clk(clk), .ce(ce), .reset(reset), .din(bbd_in), .dout(bbd_out));
+        .clk(clk), .ce(ce), .reset(reset), .din(bbd_in), .dout(bbd_out), .pr_i(bbd_pr_i), .pr_o(bbd_pr_o));
 
     wire signed [29:0] mix =
           (30'(bbd_out)   * 30'(G_BBD))   + (30'(dbomb_out) * 30'(G_DBOMB)) +
@@ -547,14 +550,19 @@ module so_bbd #(
     input  wire                ce,
     input  wire                reset,
     input  wire signed [W-1:0] din,
-    output reg  signed [W-1:0] dout
+    output reg  signed [W-1:0] dout,
+
+    output ram_pool_pkg::pram_i_t [2:0] pr_i,   // RAM-pool blocks 2 / 3 / 4, port A: data bits [7:0] / [15:8] / [W-1:16]
+    input  ram_pool_pkg::pram_o_t [2:0] pr_o
 );
     localparam int AW = $clog2(DEPTH);
     localparam signed [W-1:0] MAXV = {1'b0, {(W-1){1'b1}}};
     localparam signed [W-1:0] MINV = {1'b1, {(W-1){1'b0}}};
 
-    reg signed [W-1:0] ram [0:DEPTH-1];
     reg        [AW-1:0] wp;
+    reg                 primed;     // every slot written since reset (the blocks hold other games' data before)
+    reg                 wr_d;
+    reg signed [W-1:0]  pre;        // ram[wp], read on the clocks between two ce
 
     wire signed [W+5:0] fb_m  = dout * $signed(6'(FB));
     wire signed [W+5:0] fb_s  = (fb_m >>> 4) +
@@ -565,13 +573,31 @@ module so_bbd #(
                                 (sum_s < (W+6)'(MINV)) ? MINV :
                                                          sum_s[W-1:0];
 
+    // One port: the ce clock writes slot wp, every other clock reads slot wp (the next one to be replaced), so a
+    // read never meets a write. ce comes every CLK_HZ / SAMPLE_HZ clocks; it needs at least two clocks between.
+    wire        we   = ce & ~reset;
+    wire [23:0] wd24 = {{(24-W){1'b0}}, wdata};
+    wire [23:0] q24  = {pr_o[2].a_q, pr_o[1].a_q, pr_o[0].a_q};
+
+    genvar l;
+    generate
+        for (l = 0; l < 3; l = l + 1) begin : g_lane
+            assign pr_i[l] = '{a_addr: 16'(wp), a_d: wd24[8*l +: 8], a_we: we, b_addr: 16'd0, b_d: 8'd0, b_we: 1'b0};
+        end
+    endgenerate
+
+    always_ff @(posedge clk) begin
+        wr_d <= we;
+        if (!wr_d) pre <= q24[W-1:0];
+    end
+
     always_ff @(posedge clk) begin
         if (reset) begin
-            wp <= '0; dout <= '0;
+            wp <= '0; dout <= '0; primed <= 1'b0;
         end else if (ce) begin
-            dout    <= ram[wp];
-            ram[wp] <= wdata;
-            wp      <= (wp == AW'(DEPTH-1)) ? '0 : wp + 1'b1;
+            dout <= primed ? pre : '0;
+            wp   <= (wp == AW'(DEPTH-1)) ? '0 : wp + 1'b1;
+            if (wp == AW'(DEPTH-1)) primed <= 1'b1;
         end
     end
 endmodule
@@ -593,7 +619,10 @@ module spaceod_sound_io #(
     input  wire               enable,
 
     output wire signed [15:0] audio,
-    output wire               ce_snd
+    output wire               ce_snd,
+
+    output ram_pool_pkg::pram_i_t [2:0] bbd_pr_i,
+    input  ram_pool_pkg::pram_o_t [2:0] bbd_pr_o
 );
     wire s0 = SWAP_PORTS ? wr_ck1 : wr_ck0;
     wire s1 = SWAP_PORTS ? wr_ck0 : wr_ck1;
@@ -637,7 +666,7 @@ module spaceod_sound_io #(
         .g_battle(g_battle), .g_accel(g_accel),
         .g_blackhole(g_bhole), .g_backg(g_backg),
         .enable(enable),
-        .audio(audio), .ce_snd(ce_snd)
+        .audio(audio), .ce_snd(ce_snd), .bbd_pr_i(bbd_pr_i), .bbd_pr_o(bbd_pr_o)
     );
 endmodule
 

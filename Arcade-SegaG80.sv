@@ -85,8 +85,7 @@ localparam CONF_STR = {
 	"P1,Video Options;",
 	"P1ODE,Aspect Ratio,Original,Full screen,[ARC1],[ARC2];",
 	"P1OC,Orientation,Vert,Horz;",
-	"P1OB,HDMI Flip,Off,On;",
-	"P1OM,CRT Flip,Off,On;",
+	"P1OM,Flip Screen,Off,On;",
 	"P1OFH,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;",
 	"P1O36,H Center,0,+1,+2,+3,+4,+5,+6,+7,-8,-7,-6,-5,-4,-3,-2,-1;",
 	"P1O7A,V Center,0,+1,+2,+3,+4,+5,+6,+7,-8,-7,-6,-5,-4,-3,-2,-1;",
@@ -273,7 +272,7 @@ wire ce_pix;
 
 wire rotate_ccw = 1;
 wire no_rotate = status[12] | direct_video;
-wire flip = status[11] | ~no_rotate;
+wire flip = ~no_rotate;
 wire video_rotated;
 screen_rotate screen_rotate(.*);
 

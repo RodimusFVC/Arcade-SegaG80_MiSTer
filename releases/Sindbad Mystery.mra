@@ -35,16 +35,6 @@
         <dip name="Coin B" bits="12,15" ids="4C/1C,3C/1C,2C/1C,2 Coins/1 Credit 5/3,2 Coins/1 Credit 4/3,1C/1C,1 Coin/1 Credit 5/6,1 Coin/1 Credit 4/5,1 Coin/1 Credit 2/3,2C/3C,1C/2C,1 Coin/2 Credits 5/11,1C/3C,1C/4C,1C/5C,1C/6C" values="7,8,9,5,4,15,3,2,1,6,14,0,13,12,11,10"/>
     </switches>
 
-    <!-- Index 0: ROM -->
-    <rom index="0" md5="none" zip="sindbadm.zip">
-        <part crc="51f2e51e" name="epr-5393.4d"/>
-        <part crc="d39ce2ee" name="epr-5394.4e"/>
-        <part crc="b1d15c82" name="epr-5395.4h"/>
-        <part crc="ea9d40bf" name="epr-5396.4j"/>
-        <part crc="595d16dc" name="epr-5397.4l"/>
-        <part crc="e57ff63c" name="epr-5398.4m"/>
-    </rom>
-
     <!-- Index 1: Config -->
     <rom index="1">
         <part>
@@ -53,6 +43,16 @@
             00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
             0B 0C 0D 0A 09 00 00 00 16 00 00 00 00 00 00 00
         </part>
+    </rom>
+
+    <!-- Index 0: ROM -->
+    <rom index="0" md5="none" zip="sindbadm.zip">
+        <part crc="51f2e51e" name="epr-5393.4d"/>
+        <part crc="d39ce2ee" name="epr-5394.4e"/>
+        <part crc="b1d15c82" name="epr-5395.4h"/>
+        <part crc="ea9d40bf" name="epr-5396.4j"/>
+        <part crc="595d16dc" name="epr-5397.4l"/>
+        <part crc="e57ff63c" name="epr-5398.4m"/>
     </rom>
 
     <!-- Index 6: ROM -->
